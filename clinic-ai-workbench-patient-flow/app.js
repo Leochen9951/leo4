@@ -109,9 +109,16 @@ app.addEventListener("wheel", (event) => {
 }, { passive: false });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape" || !photoLightbox) return;
-  photoLightbox = null;
-  render();
+  if (event.key !== "Escape") return;
+  if (photoLightbox) {
+    photoLightbox = null;
+    render();
+    return;
+  }
+  if (state.photoHistoryOpen) {
+    state.photoHistoryOpen = false;
+    saveAndRender();
+  }
 });
 
 app.addEventListener("pointerdown", (event) => {
@@ -231,8 +238,21 @@ app.addEventListener("click", async (event) => {
   if (action === "photo-date-select") {
     state.photoDateFilter = button.dataset.date || "";
     state.photoSelection = [];
+    state.photoHistoryOpen = false;
     persist();
     render();
+    return;
+  }
+
+  if (action === "open-photo-history") {
+    state.photoHistoryOpen = true;
+    saveAndRender();
+    return;
+  }
+
+  if (action === "close-photo-history") {
+    state.photoHistoryOpen = false;
+    saveAndRender();
     return;
   }
 
@@ -255,14 +275,39 @@ app.addEventListener("click", async (event) => {
   if (action === "save-entry-draft") {
     const patient = getSelectedPatient();
     const modal = state.crudModal;
-    if (!patient || modal?.type !== "entryDraft" || !modal.arrayName || !modal.item) return deny("没有可保存的新增记录。");
-    if (!canEditPatientArray(user, modal.arrayName, patient)) return deny("当前角色不能保存该类记录。");
-    patient[modal.arrayName] ||= [];
-    patient[modal.arrayName].unshift({ ...modal.item });
-    addAudit(`${modal.arrayName}:create`, "Patient", patient.id, `保存新增${modal.title || "记录"}。`);
-    state.crudModal = null;
-    showToast(`${modal.title || "记录"}已保存。`);
-    saveAndRender();
+    if (!modal?.item) return deny("没有可保存的新增记录。");
+    if (modal.type === "entryDraft") {
+      if (!patient || !modal.arrayName) return deny("没有可保存的新增记录。");
+      if (!canEditPatientArray(user, modal.arrayName, patient)) return deny("当前角色不能保存该类记录。");
+      patient[modal.arrayName] ||= [];
+      patient[modal.arrayName].unshift({ ...modal.item });
+      addAudit(`${modal.arrayName}:create`, "Patient", patient.id, `保存新增${modal.title || "记录"}。`);
+      state.crudModal = null;
+      showToast(`${modal.title || "记录"}已保存。`);
+      saveAndRender();
+      return;
+    }
+    if (modal.type === "orderDraft") {
+      const owner = findPatient(modal.item.patientId);
+      if (!owner || !can(user, "order:create") || !canAccessPatient(user, owner, "basic")) return deny("当前角色不能保存项目/疗程。");
+      state.serviceOrders.unshift({ ...modal.item });
+      addAudit("serviceOrder:create", "ServiceOrder", modal.item.id, "保存新增项目/疗程开单。");
+      state.crudModal = null;
+      showToast("项目/疗程已保存。");
+      saveAndRender();
+      return;
+    }
+    if (modal.type === "prescriptionDraft") {
+      const owner = findPatient(modal.item.patientId);
+      if (!owner || !can(user, "prescription:create") || !canAccessPatient(user, owner, "record")) return deny("当前角色不能保存处方记录。");
+      state.prescriptionRecords.unshift({ ...modal.item });
+      addAudit("prescription:create", "PrescriptionRecord", modal.item.id, "保存新增处方草稿。");
+      state.crudModal = null;
+      showToast("处方草稿已保存。");
+      saveAndRender();
+      return;
+    }
+    deny("没有可保存的新增记录。");
     return;
   }
 
@@ -484,21 +529,14 @@ app.addEventListener("click", async (event) => {
     const arrayName = button.dataset.array;
     if (!canEditPatientArray(user, arrayName, patient)) return deny("当前角色不能新增该类记录。");
     if (arrayName === "imageTimeline") return deny("请通过上传照片添加记录，系统不会再创建空白照片记录。");
-    if (arrayName === "examReports") {
-      state.crudModal = {
-        type: "entryDraft",
-        arrayName,
-        title: button.dataset.title || "记录",
-        item: makeBlankEntry(button.dataset.type)
-      };
-      showToast("请先填写检查报告，点击保存并关闭后才会进入列表。");
-      saveAndRender();
-      return;
-    }
-    patient[arrayName].unshift(makeBlankEntry(button.dataset.type));
-    state.crudModal = { type: "entry", arrayName, index: 0, title: button.dataset.title || "记录" };
-    addAudit(`${arrayName}:create`, "Patient", patient.id, `新增${button.dataset.title || "记录"}。`);
-    showToast("已新增记录，请在弹窗中编辑。");
+    const title = button.dataset.title || "记录";
+    state.crudModal = {
+      type: "entryDraft",
+      arrayName,
+      title,
+      item: makeBlankEntry(button.dataset.type)
+    };
+    showToast(`请先填写${title}，点击保存并关闭后才会进入列表。`);
     saveAndRender();
     return;
   }
@@ -533,15 +571,15 @@ app.addEventListener("click", async (event) => {
   if (action === "add-order") {
     const patient = getSelectedPatient();
     if (!can(user, "order:create") || !canAccessPatient(user, patient, "basic")) return deny("当前角色不能开项目/疗程。");
-    const order = createServiceOrder({
-      patientId: patient.id,
-      departmentId: patient.departmentId,
-      doctorUserId: patient.ownerUserId
-    });
-    state.serviceOrders.unshift(order);
-    state.crudModal = { type: "order", id: order.id };
-    addAudit("serviceOrder:create", "ServiceOrder", order.id, "医生手工新增项目/疗程开单。");
-    showToast("已新增项目/疗程记录，请在弹窗中编辑。");
+    state.crudModal = {
+      type: "orderDraft",
+      item: createServiceOrder({
+        patientId: patient.id,
+        departmentId: patient.departmentId,
+        doctorUserId: patient.ownerUserId
+      })
+    };
+    showToast("请先填写项目/疗程，点击保存并关闭后才会进入列表。");
     saveAndRender();
     return;
   }
@@ -582,15 +620,15 @@ app.addEventListener("click", async (event) => {
   if (action === "add-prescription") {
     const patient = getSelectedPatient();
     if (!can(user, "prescription:create") || !canAccessPatient(user, patient, "record")) return deny("当前角色不能开处方记录。");
-    const prescription = createPrescriptionRecord({
-      patientId: patient.id,
-      departmentId: patient.departmentId,
-      doctorUserId: user.id
-    });
-    state.prescriptionRecords.unshift(prescription);
-    state.crudModal = { type: "prescription", id: prescription.id };
-    addAudit("prescription:create", "PrescriptionRecord", prescription.id, "医生手工新增处方草稿。");
-    showToast("已新增处方草稿，请在弹窗中编辑。");
+    state.crudModal = {
+      type: "prescriptionDraft",
+      item: createPrescriptionRecord({
+        patientId: patient.id,
+        departmentId: patient.departmentId,
+        doctorUserId: user.id
+      })
+    };
+    showToast("请先填写处方草稿，点击保存并关闭后才会进入列表。");
     saveAndRender();
     return;
   }
@@ -962,6 +1000,11 @@ app.addEventListener("input", (event) => {
     persist();
     return;
   }
+  if (target.dataset.entryDraftField) {
+    updateCrudDraftField(target.dataset.entryDraftField, target.value);
+    persist();
+    return;
+  }
   if (target.dataset.stateArray) {
     updateStateArrayItem(target);
     persist();
@@ -1055,6 +1098,7 @@ app.addEventListener("change", async (event) => {
   if (target.dataset.filter === "photo-date") {
     state.photoDateFilter = target.value;
     state.photoSelection = [];
+    state.photoHistoryOpen = false;
     persist();
     render();
     return;
@@ -1104,10 +1148,9 @@ app.addEventListener("change", async (event) => {
     return;
   }
   if (target.dataset.entryDraftField) {
-    if (state.crudModal?.type === "entryDraft" && state.crudModal.item) {
-      state.crudModal.item[target.dataset.entryDraftField] = target.value;
-      persist();
-    }
+    const shouldRender = updateCrudDraftField(target.dataset.entryDraftField, target.value);
+    persist();
+    if (shouldRender) render();
     return;
   }
   if (target.dataset.userDepartment) {
@@ -1602,6 +1645,18 @@ function renderCrudModal(user) {
       footer: `<button class="btn primary" data-action="close-crud-modal">保存并关闭</button>`
     });
   }
+  if (modal.type === "orderDraft") {
+    const order = modal.item;
+    const owner = findPatient(order?.patientId);
+    if (!order || !owner) return "";
+    const canEdit = can(user, "order:create") && canAccessPatient(user, owner, "basic");
+    return renderCrudModalShell({
+      title: "项目/疗程新增",
+      subtitle: `${patientNameById(order.patientId)} · 保存后才显示在列表`,
+      body: renderOrderDraftEditor(order, canEdit),
+      footer: `<button class="btn primary" data-action="save-entry-draft">保存并关闭</button>`
+    });
+  }
   if (modal.type === "order") {
     const order = state.serviceOrders.find((item) => item.id === modal.id);
     if (!order) return "";
@@ -1612,6 +1667,18 @@ function renderCrudModal(user) {
       subtitle: `${patientNameById(order.patientId)} · ${order.id}`,
       body: renderOrderEditor(order, canEdit, canRefund),
       footer: `<button class="btn primary" data-action="close-crud-modal">保存并关闭</button>`
+    });
+  }
+  if (modal.type === "prescriptionDraft") {
+    const record = modal.item;
+    const owner = findPatient(record?.patientId);
+    if (!record || !owner) return "";
+    const canCreate = can(user, "prescription:create") && canAccessPatient(user, owner, "record");
+    return renderCrudModalShell({
+      title: "处方记录新增",
+      subtitle: `${patientNameById(record.patientId)} · 保存后才显示在列表`,
+      body: renderPrescriptionDraftEditor(record, canCreate),
+      footer: `<button class="btn primary" data-action="save-entry-draft">保存并关闭</button>`
     });
   }
   if (modal.type === "prescription") {
@@ -2627,6 +2694,8 @@ function renderImageTimeline(patient, user) {
   const selectedIds = new Set(state.photoSelection || []);
   const selectedVisibleCount = selectedItems.filter(({ item }) => selectedIds.has(item.id)).length;
   const allVisibleSelected = selectedItems.length > 0 && selectedVisibleCount === selectedItems.length;
+  const quickGroups = datedGroups.slice(0, 5);
+  const remainingDateCount = Math.max(0, datedGroups.length - quickGroups.length);
   return `
     <section class="photo-timeline-workbench">
       <div class="entry-head">
@@ -2651,15 +2720,21 @@ function renderImageTimeline(patient, user) {
               </select>
             </label>
           </div>
+          <p class="photo-date-caption">快捷入口只显示最近 5 次拍摄/上传日期，完整历史可通过下拉或更多历史查看。</p>
           <div class="photo-date-chips">
-            ${datedGroups.map((group) => `
+            ${quickGroups.map((group) => `
               <button class="photo-date-chip ${group.date === selectedDate ? "active" : ""}" data-action="photo-date-select" data-date="${escapeAttr(group.date)}">
                 <strong>${escapeHtml(group.date)}</strong>
                 <span>${group.items.length} 张/条</span>
               </button>
             `).join("")}
+            <button class="photo-date-chip more" data-action="open-photo-history">
+              <strong>更多历史</strong>
+              <span>${remainingDateCount ? `还有 ${remainingDateCount} 个日期` : "按年月查看"}</span>
+            </button>
           </div>
         </div>
+        ${state.photoHistoryOpen ? renderPhotoHistoryDrawer(datedGroups, selectedDate) : ""}
         ${canEdit ? `
           <div class="photo-management-bar">
             <label class="photo-select-all">
@@ -2675,6 +2750,44 @@ function renderImageTimeline(patient, user) {
         </div>
       ` : `<p class="empty">暂无照片时间轴。请先上传患处照片。</p>`}
     </section>
+  `;
+}
+
+function renderPhotoHistoryDrawer(datedGroups, selectedDate) {
+  const months = groupPhotoDatesByMonth(datedGroups);
+  const totalCount = datedGroups.reduce((sum, group) => sum + group.items.length, 0);
+  return `
+    <div class="photo-history-layer" role="presentation">
+      <button type="button" class="photo-history-scrim" data-action="close-photo-history" aria-label="关闭照片历史"></button>
+      <aside class="photo-history-drawer" role="dialog" aria-modal="true" aria-label="照片历史日期">
+        <header class="photo-history-head">
+          <div>
+            <span class="section-eyebrow">照片归档</span>
+            <h3>更多历史日期</h3>
+            <p>${datedGroups.length} 个日期 · ${totalCount} 张/条照片记录</p>
+          </div>
+          <button type="button" class="btn" data-action="close-photo-history">关闭</button>
+        </header>
+        <div class="photo-history-body">
+          ${months.map((month) => `
+            <section class="photo-history-month">
+              <div class="photo-history-month-head">
+                <strong>${escapeHtml(formatPhotoMonthLabel(month.month))}</strong>
+                <span>${month.groups.length} 天 · ${month.total} 张/条</span>
+              </div>
+              <div class="photo-history-day-list">
+                ${month.groups.map((group) => `
+                  <button type="button" class="photo-history-day ${group.date === selectedDate ? "active" : ""}" data-action="photo-date-select" data-date="${escapeAttr(group.date)}">
+                    <span>${escapeHtml(group.date)}</span>
+                    <em>${group.items.length} 张/条</em>
+                  </button>
+                `).join("")}
+              </div>
+            </section>
+          `).join("")}
+        </div>
+      </aside>
+    </div>
   `;
 }
 
@@ -2719,24 +2832,24 @@ function renderPhotoGalleryCard(photo, index, canEdit, selected = false) {
   ].filter(Boolean).join(" · ");
   const uploadMeta = [
     photo.uploadedAt ? `上传：${photo.uploadedAt}` : "",
-    photo.uploadedBy ? userDisplayName(photo.uploadedBy) : "",
-    photo.fileName || ""
+    photo.uploadedBy ? userDisplayName(photo.uploadedBy) : ""
   ].filter(Boolean).join(" · ");
+  const fileName = photo.fileName || "";
   return `
     <article class="photo-gallery-card ${canEdit ? "can-select" : ""} ${selected ? "selected" : ""}">
       ${canEdit ? `
         <label class="photo-card-select" aria-label="选择照片">
           <input type="checkbox" data-photo-select-id="${escapeAttr(photo.id || "")}" ${selected ? "checked" : ""} />
-          <span>选择</span>
         </label>
       ` : ""}
       <button type="button" class="photo-gallery-preview ${photo.imageDataUrl ? "" : "empty"}" data-action="open-photo-lightbox" data-photo-scope="timeline" data-photo-index="${index}" title="${photo.imageDataUrl ? "点击放大查看" : "该记录暂无图片"}">
         ${photo.imageDataUrl ? `<img src="${escapeAttr(photo.imageDataUrl)}" alt="${escapeAttr(photo.bodySite || photo.fileName || "病历照片")}" loading="lazy" />` : `<div class="photo-placeholder large">仅记录</div>`}
       </button>
       <div class="photo-gallery-main">
-        <strong>${escapeHtml(meta)}</strong>
+        <strong class="photo-gallery-title" title="${escapeAttr(meta)}">${escapeHtml(meta)}</strong>
         <p>${escapeHtml(photo.note || "暂无说明")}</p>
-        ${uploadMeta ? `<span>${escapeHtml(uploadMeta)}</span>` : ""}
+        ${fileName ? `<span class="photo-file-name" title="${escapeAttr(fileName)}">文件：${escapeHtml(fileName)}</span>` : ""}
+        ${uploadMeta ? `<span class="photo-upload-meta">${escapeHtml(uploadMeta)}</span>` : ""}
       </div>
       <button class="btn action-btn ${canEdit ? "primary" : ""}" data-action="open-entry-modal" data-array="imageTimeline" data-index="${index}" data-title="照片时间轴">${canEdit ? "编辑" : "查看"}</button>
     </article>
@@ -2781,6 +2894,26 @@ function groupPhotosByDate(photos = []) {
   return [...groups.entries()]
     .map(([date, items]) => ({ date, items }))
     .sort((a, b) => comparePhotoDateDesc(a.date, b.date));
+}
+
+function groupPhotoDatesByMonth(datedGroups = []) {
+  const months = new Map();
+  datedGroups.forEach((group) => {
+    const month = group.date && group.date !== "未填日期" ? group.date.slice(0, 7) : "未填日期";
+    if (!months.has(month)) months.set(month, []);
+    months.get(month).push(group);
+  });
+  return [...months.entries()].map(([month, groups]) => ({
+    month,
+    groups,
+    total: groups.reduce((sum, group) => sum + group.items.length, 0)
+  }));
+}
+
+function formatPhotoMonthLabel(month) {
+  const matched = /^(\d{4})-(\d{2})$/.exec(month || "");
+  if (!matched) return month || "未填日期";
+  return `${matched[1]}年${matched[2]}月`;
 }
 
 function selectedPhotoDate(groups) {
@@ -2941,6 +3074,29 @@ function renderOrderSummary(order, editable) {
   `;
 }
 
+function renderOrderDraftEditor(order, editable) {
+  return `
+    <div class="entry-card modal-editor-card">
+      <div class="entry-head">
+        <strong>${escapeHtml(order.id)}</strong>
+        <span class="status-pill">待保存</span>
+      </div>
+      <div class="form-grid">
+        ${draftStateField("项目名称", "itemName", order.itemName, "text", !editable)}
+        ${draftStateField("类别", "category", order.category, "text", !editable)}
+        ${draftStateField("金额", "amount", order.amount, "number", !editable)}
+        ${draftStateSelect("状态", "status", order.status, ["已开单", "已成交", "执行中", "已完成", "已退款", "作废"], !editable)}
+        ${draftStateField("已执行", "executedCount", order.executedCount, "number", !editable)}
+        ${draftStateField("总次数", "totalCount", order.totalCount, "number", !editable)}
+        ${draftStateSelect("归属科室", "departmentId", order.departmentId, availableDepartmentOptions(), !editable)}
+        ${draftStateSelect("开单医生", "doctorUserId", order.doctorUserId, doctorOptions({ departmentId: order.departmentId }), !editable)}
+      </div>
+      ${draftStateArea("备注", "note", order.note, !editable)}
+      <p class="hint">点击保存并关闭后，项目/疗程才会进入列表、院长看板和审计记录。</p>
+    </div>
+  `;
+}
+
 function renderOrderEditor(order, editable, canRefund) {
   return `
     <div class="entry-card modal-editor-card">
@@ -2963,6 +3119,27 @@ function renderOrderEditor(order, editable, canRefund) {
         ${editable ? `<button class="btn primary" data-action="order-paid" data-id="${escapeAttr(order.id)}">登记成交</button>` : ""}
         ${canRefund ? `<button class="btn danger" data-action="order-refund" data-id="${escapeAttr(order.id)}">登记退款</button>` : ""}
       </div>
+    </div>
+  `;
+}
+
+function renderPrescriptionDraftEditor(record, canCreate) {
+  return `
+    <div class="entry-card modal-editor-card">
+      <div class="entry-head">
+        <strong>${escapeHtml(record.id)}</strong>
+        <span class="status-pill">待保存</span>
+      </div>
+      <div class="form-grid">
+        ${draftStateField("日期", "date", record.date, "date", !canCreate)}
+        ${draftStateField("药品/处方名称", "drugName", record.drugName, "text", !canCreate)}
+        ${draftStateField("用法", "usage", record.usage, "text", !canCreate)}
+        ${draftStateField("疗程", "course", record.course, "text", !canCreate)}
+        ${draftStateField("估算金额", "estimatedAmount", record.estimatedAmount, "number", !canCreate)}
+        ${draftStateSelect("归属科室", "departmentId", record.departmentId, availableDepartmentOptions(), !canCreate)}
+      </div>
+      ${draftStateArea("审核/退回说明", "reviewNote", record.reviewNote, !canCreate)}
+      <p class="hint">保存后仍为草稿，需医生手工提交审核；系统不会自动生成处方。</p>
     </div>
   `;
 }
@@ -3903,6 +4080,18 @@ function entryArea(label, arrayName, index, fieldName, value, disabled = false) 
   return `<div class="field"><label>${label}</label><textarea class="textarea" data-array="${arrayName}" data-index="${index}" data-field="${fieldName}" ${disabled ? "disabled" : ""}>${escapeHtml(value ?? "")}</textarea></div>`;
 }
 
+function draftStateField(label, fieldName, value, type = "text", disabled = false) {
+  return `<div class="field"><label>${label}</label><input class="input" type="${type}" data-entry-draft-field="${fieldName}" value="${escapeAttr(value ?? "")}" ${disabled ? "disabled" : ""} /></div>`;
+}
+
+function draftStateSelect(label, fieldName, value, options, disabled = false) {
+  return `<div class="field"><label>${label}</label><select class="select" data-entry-draft-field="${fieldName}" ${disabled ? "disabled" : ""}>${normalizeOptions(options).map(([optionValue, optionLabel]) => `<option value="${escapeAttr(optionValue)}" ${value === optionValue ? "selected" : ""}>${escapeHtml(optionLabel)}</option>`).join("")}</select></div>`;
+}
+
+function draftStateArea(label, fieldName, value, disabled = false) {
+  return `<div class="field"><label>${label}</label><textarea class="textarea" data-entry-draft-field="${fieldName}" ${disabled ? "disabled" : ""}>${escapeHtml(value ?? "")}</textarea></div>`;
+}
+
 function stateField(label, arrayName, id, fieldName, value, type = "text", disabled = false) {
   return `<div class="field"><label>${label}</label><input class="input" type="${type}" data-state-array="${arrayName}" data-id="${escapeAttr(id)}" data-field="${fieldName}" value="${escapeAttr(value ?? "")}" ${disabled ? "disabled" : ""} /></div>`;
 }
@@ -4448,6 +4637,18 @@ function updateStateArrayItem(target) {
     const canKeepDoctor = doctorOptions({ departmentId: item.departmentId }).some(([id]) => id === item.doctorUserId);
     if (!canKeepDoctor) item.doctorUserId = "";
   }
+}
+
+function updateCrudDraftField(fieldName, value) {
+  const modal = state.crudModal;
+  if (!modal?.item || !["entryDraft", "orderDraft", "prescriptionDraft"].includes(modal.type)) return false;
+  modal.item[fieldName] = value;
+  if (modal.type === "orderDraft" && fieldName === "departmentId") {
+    const canKeepDoctor = doctorOptions({ departmentId: modal.item.departmentId }).some(([id]) => id === modal.item.doctorUserId);
+    if (!canKeepDoctor) modal.item.doctorUserId = "";
+    return true;
+  }
+  return false;
 }
 
 function getUserDraft(userId) {

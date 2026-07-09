@@ -974,6 +974,7 @@ export function createDefaultState() {
     queueFilter: "",
     queueDateFilter: todayString(),
     photoDateFilter: "",
+    photoHistoryOpen: false,
     photoSelection: [],
     dashboardFilters: { departmentId: "", doctorUserId: "" },
     registrationDraft: {
@@ -1036,6 +1037,7 @@ export function normalizeState(raw) {
   state.queueFilter ||= "";
   state.queueDateFilter = typeof state.queueDateFilter === "string" ? state.queueDateFilter : todayString();
   state.photoDateFilter = typeof state.photoDateFilter === "string" ? state.photoDateFilter : "";
+  state.photoHistoryOpen = state.photoHistoryOpen === true;
   state.photoSelection = Array.isArray(state.photoSelection) ? state.photoSelection : [];
   state.dashboardFilters ||= { departmentId: "", doctorUserId: "" };
   state.registrationDraft = normalizeRegistrationDraft(state.registrationDraft || defaults.registrationDraft, defaults.registrationDraft);
